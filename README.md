@@ -15,7 +15,7 @@ You switch between them with **profiles**. A profile sets the backend, the model
 go build -o forge .
 ./forge init                          # writes an example config to ~/.config/forge/config.json
 export FORGE_ANTHROPIC_KEY=sk-ant-…
-./forge doctor -p anthropic -cache    # checks auth, each model alias, tool use, prompt caching
+./forge doctor -p anthropic -features # checks auth, models, tool round trip, caching, optional features
 ./forge run "explain this repo"
 ./forge chat -C ~/src/project
 ```
@@ -23,6 +23,18 @@ export FORGE_ANTHROPIC_KEY=sk-ant-…
 Chat commands: `/model <alias>`, `/usage`, `/clear`, `/exit`.
 
 > Tip: forge reads its key from `FORGE_ANTHROPIC_KEY` instead of `ANTHROPIC_API_KEY`, so it won't change how other Anthropic tools on your machine authenticate.
+
+## forge doctor
+
+Run it first against any new backend. Required checks set the exit code; feature probes only report.
+
+| Group | Checks |
+|---|---|
+| setup | key env var set, audit dir writable, `sh` or allowlisted commands on PATH, default model is a known alias |
+| backend (required) | every model alias answers; token usage is reported (budgets depend on it); full tool round trip (`tool_use` → `tool_result` → answer); prompt caching when the profile enables it, with breakpoints where the agent puts them |
+| `-features` | streaming (SSE), extended thinking and whether thinking signatures survive a tool round trip, token counting, model list, image input, server-side web search (billed per search) |
+
+Failures come with hints (wrong auth mode, LiteLLM endpoint not enabled, unknown model name, out of credit, unreachable host). Add `-cache` to test caching on a profile that has it off.
 
 ## Example profiles
 

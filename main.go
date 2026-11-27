@@ -6,7 +6,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,7 +13,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -29,7 +27,7 @@ const usage = `forge — a policy-first coding agent
 usage:
   forge init                      write an example config
   forge profiles                  list profiles
-  forge doctor  [-p profile] [-cache]
+  forge doctor  [-p profile] [-cache] [-features]
   forge run     [flags] "task"    one-shot task
   forge chat    [flags]           interactive session
 
@@ -74,10 +72,10 @@ func main() {
 
 type opts struct {
 	profile, model, dir, config string
-	yes, cache                  bool
+	yes                         bool
 }
 
-func parse(name string, args []string, withCache bool) (*opts, []string, error) {
+func parse(name string, args []string) (*opts, []string, error) {
 	o := &opts{}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.StringVar(&o.profile, "p", "", "profile")
@@ -85,9 +83,6 @@ func parse(name string, args []string, withCache bool) (*opts, []string, error) 
 	fs.StringVar(&o.dir, "C", ".", "workspace root")
 	fs.StringVar(&o.config, "config", config.DefaultPath(), "config path")
 	fs.BoolVar(&o.yes, "yes", false, "auto-approve")
-	if withCache {
-		fs.BoolVar(&o.cache, "cache", false, "also test prompt caching (two extra calls)")
-	}
 	if err := fs.Parse(args); err != nil {
 		return nil, nil, err
 	}
@@ -95,7 +90,7 @@ func parse(name string, args []string, withCache bool) (*opts, []string, error) 
 }
 
 func cmdInit(args []string) error {
-	o, _, err := parse("init", args, false)
+	o, _, err := parse("init", args)
 	if err != nil {
 		return err
 	}
@@ -114,7 +109,7 @@ func cmdInit(args []string) error {
 }
 
 func cmdProfiles(args []string) error {
-	o, _, err := parse("profiles", args, false)
+	o, _, err := parse("profiles", args)
 	if err != nil {
 		return err
 	}
@@ -280,7 +275,7 @@ func (s *session) summary() {
 }
 
 func cmdRun(ctx context.Context, args []string) error {
-	o, rest, err := parse("run", args, false)
+	o, rest, err := parse("run", args)
 	if err != nil {
 		return err
 	}
@@ -298,7 +293,7 @@ func cmdRun(ctx context.Context, args []string) error {
 }
 
 func cmdChat(ctx context.Context, args []string) error {
-	o, _, err := parse("chat", args, false)
+	o, _, err := parse("chat", args)
 	if err != nil {
 		return err
 	}
@@ -352,96 +347,5 @@ func cmdChat(ctx context.Context, args []string) error {
 		}
 	}
 	s.summary()
-	return nil
-}
-
-// cmdDoctor checks auth, every model alias, tool-use passthrough and
-// (optionally) prompt caching for a profile.
-func cmdDoctor(ctx context.Context, args []string) error {
-	o, _, err := parse("doctor", args, true)
-	if err != nil {
-		return err
-	}
-	cfg, err := config.Load(o.config)
-	if err != nil {
-		return err
-	}
-	name, prof, err := cfg.Profile(o.profile)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("profile %s → %s (auth: %s, key: $%s)\n", name, prof.BaseURL, prof.Auth, prof.APIKeyEnv)
-	client, err := newClient(prof)
-	if err != nil {
-		return err
-	}
-	client.MaxRetries = 0
-
-	aliases := make([]string, 0, len(prof.Models))
-	for a := range prof.Models {
-		aliases = append(aliases, a)
-	}
-	sort.Strings(aliases)
-	failed := 0
-	for _, alias := range aliases {
-		id := prof.Models[alias]
-		start := time.Now()
-		_, err := client.Create(ctx, llm.Request{
-			Model: id, MaxTokens: 16,
-			Messages: []llm.Message{{Role: "user", Content: []json.RawMessage{llm.TextBlock("Reply with: OK")}}},
-		})
-		if err != nil {
-			failed++
-			fmt.Printf("  ✗ %-9s %s: %v\n", alias, id, err)
-			continue
-		}
-		fmt.Printf("  ✓ %-9s %s (%s)\n", alias, id, time.Since(start).Round(time.Millisecond))
-	}
-
-	model := prof.ResolveModel("")
-	resp, err := client.Create(ctx, llm.Request{
-		Model: model, MaxTokens: 64,
-		Tools:      []llm.Tool{{Name: "ping", Description: "Health check.", InputSchema: json.RawMessage(`{"type":"object","properties":{"msg":{"type":"string"}},"required":["msg"]}`)}},
-		ToolChoice: &llm.ToolChoice{Type: "tool", Name: "ping"},
-		Messages:   []llm.Message{{Role: "user", Content: []json.RawMessage{llm.TextBlock("Call ping with msg=hi.")}}},
-	})
-	switch {
-	case err != nil:
-		failed++
-		fmt.Printf("  ✗ tool use: %v\n", err)
-	case resp.StopReason == "tool_use":
-		fmt.Println("  ✓ tool use passes through")
-	default:
-		failed++
-		fmt.Printf("  ✗ tool use: stop_reason=%q (expected tool_use)\n", resp.StopReason)
-	}
-
-	if o.cache {
-		filler := strings.Repeat("forge doctor cache probe: this paragraph exists only to exceed the minimum cacheable prompt length. ", 400)
-		req := llm.Request{
-			Model: model, MaxTokens: 8,
-			System:   []llm.Block{{Type: "text", Text: filler, CacheControl: llm.Ephemeral}},
-			Messages: []llm.Message{{Role: "user", Content: []json.RawMessage{llm.TextBlock("Reply with: OK")}}},
-		}
-		var last llm.Usage
-		for i := 0; i < 2; i++ {
-			r, err := client.Create(ctx, req)
-			if err != nil {
-				failed++
-				fmt.Printf("  ✗ caching: %v\n", err)
-				break
-			}
-			last = r.Usage
-		}
-		if last.CacheReadInputTokens > 0 {
-			fmt.Printf("  ✓ prompt caching works (cache_read=%d) — set prompt_caching: true\n", last.CacheReadInputTokens)
-		} else {
-			fmt.Println("  ✗ prompt caching: no cache reads on second call — set prompt_caching: false")
-		}
-	}
-	if failed > 0 {
-		return fmt.Errorf("%d check(s) failed", failed)
-	}
-	fmt.Println("all checks passed")
 	return nil
 }

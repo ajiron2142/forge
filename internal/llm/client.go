@@ -62,6 +62,13 @@ type ToolChoice struct {
 	Name string `json:"name,omitempty"`
 }
 
+// Thinking enables extended thinking. Type is "enabled" (with BudgetTokens)
+// or "adaptive" on models that choose their own budget.
+type Thinking struct {
+	Type         string `json:"type"`
+	BudgetTokens int    `json:"budget_tokens,omitempty"`
+}
+
 // Request is a Messages API request.
 type Request struct {
 	Model      string      `json:"model"`
@@ -70,6 +77,7 @@ type Request struct {
 	Messages   []Message   `json:"messages"`
 	Tools      []Tool      `json:"tools,omitempty"`
 	ToolChoice *ToolChoice `json:"tool_choice,omitempty"`
+	Thinking   *Thinking   `json:"thinking,omitempty"`
 }
 
 // Usage is token accounting for one or more calls.
@@ -253,6 +261,41 @@ func (c *Client) Create(ctx context.Context, req Request) (*Response, error) {
 		}
 		return nil, &APIError{Status: resp.StatusCode, Body: truncate(string(data), 2000)}
 	}
+}
+
+// Raw sends one request to path under the API's /v1 root (e.g. "/models",
+// "/messages/count_tokens") with the same auth and host guard, no retries.
+// body may be nil. It returns the status, content type and body.
+func (c *Client) Raw(ctx context.Context, method, path string, body any) (int, string, []byte, error) {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return 0, "", nil, err
+		}
+		rd = bytes.NewReader(b)
+	}
+	root := strings.TrimSuffix(c.endpoint, "/messages")
+	hreq, err := http.NewRequestWithContext(ctx, method, root+path, rd)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	if body != nil {
+		hreq.Header.Set("content-type", "application/json")
+	}
+	hreq.Header.Set("anthropic-version", anthropicVersion)
+	if c.bearer {
+		hreq.Header.Set("authorization", "Bearer "+c.key)
+	} else {
+		hreq.Header.Set("x-api-key", c.key)
+	}
+	resp, err := c.http.Do(hreq)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	return resp.StatusCode, resp.Header.Get("content-type"), data, err
 }
 
 func retryable(code int) bool {

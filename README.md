@@ -15,7 +15,7 @@ You switch between them with **profiles**. A profile sets the backend, the model
 go build -o forge .
 ./forge init                          # writes an example config to ~/.config/forge/config.json
 export FORGE_ANTHROPIC_KEY=sk-ant-…
-./forge doctor -p anthropic -features # checks auth, models, tool round trip, caching, optional features
+./forge doctor                        # checks every profile, everything
 ./forge run "explain this repo"
 ./forge chat -C ~/src/project
 ```
@@ -26,15 +26,17 @@ Chat commands: `/model <alias>`, `/usage`, `/clear`, `/exit`.
 
 ## forge doctor
 
-Run it first against any new backend. Required checks set the exit code; feature probes only report.
+Just run `forge doctor`. It checks every profile in your config with every check. Use `forge doctor -p <name>` to check one profile.
+
+A profile whose key isn't set is skipped (e.g. your LiteLLM key isn't set on your home machine). Asking for it with `-p` makes that a failure. The exit code is non-zero if any required check fails.
 
 | Group | Checks |
 |---|---|
 | setup | key env var set, audit dir writable, `sh` or allowlisted commands on PATH, default model is a known alias |
-| backend (required) | every model alias answers; token usage is reported (budgets depend on it); full tool round trip (`tool_use` → `tool_result` → answer); prompt caching when the profile enables it, with breakpoints where the agent puts them |
-| `-features` | streaming (SSE), extended thinking and whether thinking signatures survive a tool round trip, token counting, model list, image input, server-side web search (billed per search) |
+| backend (required) | every model alias answers; token usage is reported (budgets depend on it); full tool round trip (`tool_use` → `tool_result` → answer); prompt caching (required when the profile enables it, informational otherwise) |
+| features (report only) | streaming (SSE), extended thinking and whether thinking signatures survive a tool round trip, token counting, model list, image input, server-side web search |
 
-Failures come with hints (wrong auth mode, LiteLLM endpoint not enabled, unknown model name, out of credit, unreachable host). Add `-cache` to test caching on a profile that has it off.
+Failures come with hints: wrong auth mode, LiteLLM endpoint not enabled, unknown model name, out of credit, unreachable host. A full run makes a few dozen tiny requests, typically well under a cent, plus one billed web search per profile.
 
 ## Example profiles
 

@@ -82,13 +82,13 @@ func hint(err error) string {
 	return ""
 }
 
+// cmdDoctor checks every profile with every check. -p limits it to one.
+// A profile whose key isn't set is skipped when checking all profiles (you
+// might only have home keys at home), but fails when you ask for it by name.
 func cmdDoctor(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	profile := fs.String("p", "", "profile")
+	only := fs.String("p", "", "check only this profile")
 	cfgPath := fs.String("config", config.DefaultPath(), "config path")
-	var o doctorOpts
-	fs.BoolVar(&o.cache, "cache", false, "test prompt caching even if the profile has it off")
-	fs.BoolVar(&o.features, "features", false, "probe optional API features (streaming, thinking, token counting, models, vision, web search)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -96,36 +96,63 @@ func cmdDoctor(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	name, prof, err := cfg.Profile(*profile)
-	if err != nil {
-		return err
+	names := cfg.Names()
+	if *only != "" {
+		if _, _, err := cfg.Profile(*only); err != nil {
+			return err
+		}
+		names = []string{*only}
 	}
-	c := &checker{out: os.Stdout}
-	fmt.Printf("profile %s → %s (auth: %s)\n", name, prof.BaseURL, prof.Auth)
 
-	c.section("setup")
-	setupChecks(c, prof)
-	key := os.Getenv(prof.APIKeyEnv)
-	if key == "" {
-		c.fail("$%s is not set", prof.APIKeyEnv)
-		return fmt.Errorf("%d check(s) failed", c.failed)
-	}
-	c.ok("$%s is set", prof.APIKeyEnv)
+	var failedProfiles, skipped []string
+	checked := 0
+	for i, name := range names {
+		prof := cfg.Profiles[name]
+		if i > 0 {
+			fmt.Println("\n" + strings.Repeat("─", 60))
+		}
+		fmt.Printf("profile %s → %s (auth: %s)\n", name, prof.BaseURL, prof.Auth)
+		c := &checker{out: os.Stdout}
 
-	client, err := llm.New(prof.BaseURL, key, prof.Auth == "bearer")
-	if err != nil {
-		return err
-	}
-	client.MaxRetries = 0
-	runDoctor(ctx, c, prof, client, o)
+		c.section("setup")
+		setupChecks(c, prof)
+		key := os.Getenv(prof.APIKeyEnv)
+		if key == "" {
+			if *only == "" {
+				c.info("$%s is not set: skipping this profile's backend checks", prof.APIKeyEnv)
+				skipped = append(skipped, name)
+				if c.failed > 0 {
+					failedProfiles = append(failedProfiles, name)
+				}
+				continue
+			}
+			c.fail("$%s is not set", prof.APIKeyEnv)
+			failedProfiles = append(failedProfiles, name)
+			continue
+		}
+		c.ok("$%s is set", prof.APIKeyEnv)
 
-	fmt.Println()
-	if c.failed > 0 {
-		return fmt.Errorf("%d check(s) failed, %d warning(s)", c.failed, c.warned)
+		client, err := llm.New(prof.BaseURL, key, prof.Auth == "bearer")
+		if err != nil {
+			return err
+		}
+		client.MaxRetries = 0
+		runDoctor(ctx, c, prof, client, doctorOpts{cache: true, features: true})
+		checked++
+		if c.failed > 0 {
+			failedProfiles = append(failedProfiles, name)
+		}
 	}
-	if c.warned > 0 {
-		fmt.Printf("required checks passed, %d warning(s)\n", c.warned)
-		return nil
+
+	fmt.Println("\n" + strings.Repeat("─", 60))
+	if len(skipped) > 0 {
+		fmt.Printf("skipped (no key set): %s\n", strings.Join(skipped, ", "))
+	}
+	switch {
+	case len(failedProfiles) > 0:
+		return fmt.Errorf("problems in: %s", strings.Join(failedProfiles, ", "))
+	case checked == 0:
+		return fmt.Errorf("no profile could be checked: set at least one profile's key")
 	}
 	fmt.Println("all required checks passed")
 	return nil
@@ -256,12 +283,12 @@ func runDoctor(ctx context.Context, c *checker, prof config.Profile, client *llm
 	if prof.PromptCaching || o.cache {
 		cacheCheck(ctx, c, client, defModel, prof.PromptCaching)
 	} else {
-		c.info("prompt caching off in this profile (run with -cache to test it)")
+		c.info("prompt caching not tested")
 	}
 
 	if !o.features {
 		c.section("features")
-		c.info("skipped (run with -features to probe streaming, thinking, token counting, models, vision, web search)")
+		c.info("skipped")
 		return
 	}
 	c.section("features (optional; forge doesn't rely on these yet)")

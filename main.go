@@ -27,7 +27,7 @@ const usage = `forge — a policy-first coding agent
 usage:
   forge init                      write an example config
   forge profiles                  list profiles
-  forge doctor  [-p profile] [-cache] [-features]
+  forge doctor  [-p profile]      check every profile (or just one)
   forge run     [flags] "task"    one-shot task
   forge chat    [flags]           interactive session
 

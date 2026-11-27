@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -193,5 +194,34 @@ func TestDoctorCacheOffIsInfoOnly(t *testing.T) {
 	c, out := doctorAgainst(t, &fakeBackend{noCache: true}, false, doctorOpts{cache: true})
 	if c.failed != 0 {
 		t.Fatalf("caching off in profile: -cache result should be informational:\n%s", out)
+	}
+}
+
+func TestDoctorCommandChecksAllProfiles(t *testing.T) {
+	srv := httptest.NewServer(&fakeBackend{features: true})
+	defer srv.Close()
+	cfg := fmt.Sprintf(`{"default_profile":"a","profiles":{
+	  "a":{"base_url":%q,"api_key_env":"FORGE_T_KEY_A","models":{"standard":"m-std"},"default_model":"standard","prompt_caching":true,"audit_dir":%q},
+	  "b":{"base_url":%q,"api_key_env":"FORGE_T_KEY_B","auth":"bearer","models":{"standard":"m-std"},"default_model":"standard","audit_dir":%q}}}`,
+		srv.URL, t.TempDir(), srv.URL, t.TempDir())
+	path := t.TempDir() + "/config.json"
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FORGE_T_KEY_A", "k")
+	os.Unsetenv("FORGE_T_KEY_B")
+
+	// No flags: checks everything, skips b (no key), passes.
+	if err := cmdDoctor(context.Background(), []string{"-config", path}); err != nil {
+		t.Fatalf("plain doctor should pass with one usable profile: %v", err)
+	}
+	// Asking for b by name must fail loudly.
+	if err := cmdDoctor(context.Background(), []string{"-config", path, "-p", "b"}); err == nil {
+		t.Fatal("doctor -p b should fail when b's key is missing")
+	}
+	// No usable profile at all must fail.
+	os.Unsetenv("FORGE_T_KEY_A")
+	if err := cmdDoctor(context.Background(), []string{"-config", path}); err == nil {
+		t.Fatal("doctor should fail when no profile has a key")
 	}
 }

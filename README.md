@@ -48,7 +48,7 @@ Failures come with hints: wrong auth mode, LiteLLM endpoint not enabled, unknown
 | Commands | full shell, each command approved | no shell; only allowlisted command prefixes |
 | File edits | auto | approved with a diff |
 | `-yes` auto-approve | allowed | refused |
-| Prompt caching | on | off until `forge doctor -cache` confirms it |
+| Prompt caching | on | off until `forge doctor` confirms it works |
 
 The provider and the policy are independent: you can run either backend with either level of autonomy.
 
